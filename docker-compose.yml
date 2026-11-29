@@ -1,0 +1,3 @@
+# Phase 5: local infrastructure (PostgreSQL test database, Kafka, MinIO).
+# Planned. Services are added when the data pipeline is started.
+services: {}

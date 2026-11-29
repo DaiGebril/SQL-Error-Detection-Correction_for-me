@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "intelligent-sql-error-detection-correction"
+version = "0.1.0"
+description = "LangGraph agent that detects, explains, and corrects SQL errors"
+requires-python = ">=3.10"
+dependencies = [
+    "streamlit>=1.36",
+    "langgraph>=0.2",
+    "langchain-openai>=0.1",
+    "sqlglot>=25",
+    "sqlalchemy>=2.0",
+    "pydantic>=2.7",
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

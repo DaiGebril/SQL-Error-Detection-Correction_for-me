@@ -1,0 +1,24 @@
+# Kafka topics. Owner: member 2.
+# Partition key is user_id for every topic that carries user activity,
+# so one user's events stay in order.
+topics:
+  - name: sql_queries
+    partitions: 6
+    replication_factor: 1
+    key: user_id
+    retention_ms: 604800000        # 7 days
+  - name: valid_events
+    partitions: 6
+    replication_factor: 1
+    key: user_id
+    retention_ms: 604800000
+  - name: dead_letter_queue        # events that failed schema validation or processing
+    partitions: 3
+    replication_factor: 1
+    key: user_id
+    retention_ms: 1209600000       # 14 days
+  - name: feedback_events          # user approved or rejected a correction
+    partitions: 3
+    replication_factor: 1
+    key: user_id
+    retention_ms: 604800000

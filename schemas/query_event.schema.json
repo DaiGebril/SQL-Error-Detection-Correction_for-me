@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.local/schemas/query_event.schema.json",
+  "title": "QueryEvent",
+  "description": "One SQL query submitted for analysis. Shared contract between producer, consumers and Spark jobs.",
+  "type": "object",
+  "required": [
+    "event_id",
+    "timestamp",
+    "user_id",
+    "query",
+    "sql_dialect"
+  ],
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "minLength": 8,
+      "description": "Unique id, used for idempotent MERGE in Silver"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "user_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Kafka partition key; hashed in Silver"
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "database": {
+      "type": "string"
+    },
+    "sql_dialect": {
+      "type": "string",
+      "enum": [
+        "postgres",
+        "mysql",
+        "sqlite"
+      ]
+    },
+    "schema": {
+      "type": "string",
+      "description": "DDL or a short description of the tables"
+    },
+    "query": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 20000
+    },
+    "error_message": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "sqlstate": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9A-Z]{5}$"
+    },
+    "execution_time_ms": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0
+    }
+  },
+  "additionalProperties": false
+}

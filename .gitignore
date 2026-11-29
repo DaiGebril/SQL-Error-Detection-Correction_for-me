@@ -1,0 +1,40 @@
+# Secrets: never commit these
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# Generated data (keep the folders, ignore the files)
+data/logs/*
+data/datasets/*
+data/bronze/*
+data/silver/*
+data/gold/*
+!data/**/.gitkeep
+
+# IDE and notebooks
+.vscode/
+.idea/
+.ipynb_checkpoints/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Backups created by the import-fix script
+*.bak
+
+# Large data (never commit)
+data/samples/*
+!data/samples/.gitkeep
+data/external/*
+!data/external/.gitkeep
+data/datasets/*
+!data/datasets/.gitkeep
