@@ -1,7 +1,6 @@
 # Member 2 guide: Kafka, infrastructure and integration
 
-This guide explains every file member 2 owns, how to run it, and what to say about it in the discussion.
-Read it top to bottom once before running anything.
+How the Kafka layer works: every file member 2 owns, what it does, and how to run it.
 
 ---
 
@@ -166,50 +165,3 @@ python scripts/kafka_bench.py --events 50000 --rate 1000
 # stop (add -v to also delete the data)
 docker compose down
 ```
-
----
-
-## 5. Questions you will be asked
-
-**Why Kafka and not just calling the API?**
-It decouples producers from consumers. Storage, AI and analytics read the same events independently,
-at their own speed, and a slow consumer does not slow down users.
-
-**Why `user_id` as the key?**
-Kafka keeps order only inside a partition. Same key → same partition → one user's queries stay in order,
-which member 5 needs for sessions and error→fix mining.
-
-**At-least-once or exactly-once?**
-At-least-once: commit after processing. No loss; possible duplicates, removed by `MERGE` on `event_id`
-in Silver.
-
-**What happens to a broken event?**
-It goes to `dead_letter_queue` with the original payload and the reason. It is never dropped and can be replayed.
-
-**What if the validator crashes?**
-It restarts from the last committed offset. Proven by the no-message-loss test.
-
-**Why is auto topic creation off?**
-So a typo in a topic name fails immediately instead of creating a wrong topic that nobody reads.
-
-**Why one broker / replication factor 1?**
-It is a laptop setup. In production: 3 brokers, replication factor 3, `min.insync.replicas=2`.
-
----
-
-## 6. Two-day plan (8 h each)
-
-**Day 1**
-1. (1 h) Docker + WSL + clone + venv. `pytest -q tests/unit/test_events.py` passes.
-2. (1 h) Read sections 1–3 of this guide.
-3. (1.5 h) `docker compose up -d --build`; open Kafka UI; see the 4 topics.
-4. (1.5 h) Push the sample with the producer; check counts in Kafka UI; read one DLQ message.
-5. (2 h) Read `consumer.py` and `validator.py` line by line until you can explain the commit order.
-6. (1 h) Tell the team about the schema change (members 1, 3, 4).
-
-**Day 2**
-1. (2 h) Run the no-message-loss test; save its output for the integration report.
-2. (2 h) Run the benchmark; check Grafana; commit `docs/reports/kafka_performance.md`.
-3. (2 h) Fill `docs/reports/integration_test.md`.
-4. (1 h) Open the pull request `feature/kafka` → `main`; make sure CI is green.
-5. (1 h) Practise the questions in section 5 out loud.
