@@ -23,6 +23,7 @@ def consumer_config(group_id, **overrides):
         "group.id": group_id,
         "enable.auto.commit": False,        # we commit ourselves, only after success
         "auto.offset.reset": "earliest",    # a new group starts from the beginning
+        "session.timeout.ms": 10000,        # a crashed consumer is dropped after 10 s, not 45 s
         "isolation.level": "read_committed",
     }
     config.update(overrides)
@@ -71,6 +72,8 @@ class BaseConsumer:
                         self._process_one(msg)
                     self._finish_batch()
                     idle_since = time.monotonic()
+                elif not self.consumer.assignment():
+                    idle_since = time.monotonic()   # still joining the group: not idle yet
                 elif max_idle_s is not None and time.monotonic() - idle_since > max_idle_s:
                     break
                 if max_messages is not None and self.processed >= max_messages:
