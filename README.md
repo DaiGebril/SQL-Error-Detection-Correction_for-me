@@ -296,6 +296,12 @@ Every analysis produces an event. The pipeline turns raw events into analytics-r
 
 Records that fail quality checks are moved to a **quarantine** bucket with the reason, not dropped silently. Malformed events go to a **dead letter queue**. The event contract is in `schemas/query_event.schema.json`.
 
+### MinIO & Bronze Layer (Member 3)
+
+- **MinIO Object Storage (S3-compatible):** Runs in Docker (`cgr.dev/chainguard/minio`) on port `9000` (S3 API) and `9001` (Web Console), initialized with four buckets: `bronze`, `silver`, `gold`, and `quarantine`.
+- **Spark Structured Streaming (`spark-bronze`):** Reads validated events from Kafka (`valid_events`, `startingOffsets=earliest`, `includeHeaders=true` for `src_ts` latency tracking) and writes raw Delta Lake tables to `s3a://bronze/events` (partitioned by `ingest_date`) with checkpointing at `s3a://bronze/_checkpoints/valid_events`.
+- **Quality, Historical Load & Maintenance:** Invalid rows are routed to `s3a://quarantine/bronze_events` (`quality.py`); batch historical ingestion uses `historical_loader.py`; Delta compaction/cleanup (`OPTIMIZE` & `VACUUM`) runs via `maintenance.py`; and Prometheus metrics are exposed on `:8002/metrics`.
+
 ## Safety
 
 - **Read-only execution.** Only `SELECT` statements run, in a read-only session with a timeout.
@@ -323,7 +329,7 @@ Records that fail quality checks are moved to a **quarantine** bucket with the r
 | 2 | Core agent: parser, schema inspector, validator, graph | Done |
 | 3 | Detection, correction, verification, retry, clarification | Done |
 | 4 | FastAPI backend | Planned |
-| 5 | Kafka, MinIO, Delta Lake, Spark (Bronze, Silver, Gold), Airflow | Planned |
+| 5 | Kafka, MinIO, Delta Lake, Spark (Bronze, Silver, Gold), Airflow | Kafka, MinIO & Bronze done; Silver, Gold, Airflow in progress |
 | 6 | Streamlit interface (done) and Grafana dashboards | In progress |
 | 7 | Evaluation: synthetic data (done), larger dataset, security tests | In progress |
 
