@@ -11,7 +11,6 @@ The LLM is turned off during evaluation, so results are reproducible and cost no
 
 Run from the project root:  python scripts/run_eval.py
 """
-import json
 import os
 import re
 
