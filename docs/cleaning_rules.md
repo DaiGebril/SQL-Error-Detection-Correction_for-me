@@ -29,3 +29,4 @@ event_id, user_hash, session_id, event_ts, database, sql_dialect, sql_masked, fi
 
 ## Idempotency
 Running the job twice on the same Bronze input gives the same result. Tested on 62153 Bronze rows: the Silver Delta table held 62153 rows after both runs.
+Output format: Spark writes silver_out.parquet as a folder of part files, not a single file. Read it as a folder, for example spark.read.parquet("silver_out.parquet"). The Delta table path can be changed with the SILVER_DELTA_PATH environment variable.
