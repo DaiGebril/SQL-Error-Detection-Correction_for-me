@@ -11,7 +11,7 @@ from fingerprint import fingerprint
 from delta import configure_spark_with_delta_pip
 from delta.tables import DeltaTable
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DELTA_PATH = os.path.join(BASE_DIR, "silver_delta")
+DELTA_PATH = os.environ.get("SILVER_DELTA_PATH", os.path.join(BASE_DIR, "silver_delta"))
 INPUT_PATH = os.path.join(BASE_DIR, "events.jsonl")
 OUTPUT_PATH = os.path.join(BASE_DIR, "silver_out.parquet")
 QUARANTINE_PATH = os.path.join(BASE_DIR, "quarantine_spark.jsonl")
