@@ -131,6 +131,31 @@ services:
   # Members 3-6: add Spark, Airflow and the FastAPI service below this line.
   # Use kafka:29092 for Kafka and http://minio:9000 for MinIO.
 
+  spark-bronze:
+    image: apache/spark:3.5.1-python3
+    user: root
+    environment:
+      PYTHONPATH: /app/src
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      TOPIC_VALID: valid_events
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_USER: ${MINIO_USER:-minioadmin}
+      MINIO_PASSWORD: ${MINIO_PASSWORD:-minioadmin}
+      BRONZE_METRICS_PORT: "8002"
+      HOME: /tmp
+    ports: ["8002:8002"]
+    volumes:
+      - ./src:/app/src:ro
+      - ./data:/app/data:ro
+    command:
+      - sh
+      - -c
+      - pip install -q prometheus-client delta-spark==3.2.0 && python3 -m sql_agent.pipeline.bronze.streaming_job
+    depends_on:
+      kafka-init: { condition: service_completed_successfully }
+      minio-init: { condition: service_completed_successfully }
+    restart: unless-stopped
+
 volumes:
   kafka-data:
   pg-data:
