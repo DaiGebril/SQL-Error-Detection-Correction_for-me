@@ -83,26 +83,34 @@ services:
       interval: 10s
       retries: 10
 
+  # MinIO removed its official images from Docker Hub in Sept 2026.
+  # Chainguard publishes a free rebuild of the same MinIO server.
   minio:
-    image: minio/minio:latest
-    command: server /data --console-address ":9001"
+    image: cgr.dev/chainguard/minio:latest
+    user: "0:0"
+    command: ["server", "/data", "--console-address", ":9001"]
     environment:
       MINIO_ROOT_USER: ${MINIO_USER:-minioadmin}
       MINIO_ROOT_PASSWORD: ${MINIO_PASSWORD:-minioadmin}
     ports: ["9000:9000", "9001:9001"]
     volumes: [minio-data:/data]
-    healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
-      interval: 10s
-      retries: 10
 
+  # Creates the 4 buckets through the S3 API.
   minio-init:
-    image: minio/mc:latest
-    depends_on:
-      minio: { condition: service_healthy }
-    entrypoint: >
-      sh -c "mc alias set local http://minio:9000 $${MINIO_USER:-minioadmin} $${MINIO_PASSWORD:-minioadmin} &&
-             for b in bronze silver gold quarantine; do mc mb --ignore-existing local/$$b; done"
+    image: amazon/aws-cli:latest
+    depends_on: [minio]
+    environment:
+      AWS_ACCESS_KEY_ID: ${MINIO_USER:-minioadmin}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_PASSWORD:-minioadmin}
+      AWS_DEFAULT_REGION: us-east-1
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        until aws --endpoint-url http://minio:9000 s3 ls >/dev/null 2>&1; do echo "waiting for MinIO"; sleep 2; done
+        for b in bronze silver gold quarantine; do
+          aws --endpoint-url http://minio:9000 s3 mb "s3://$$b" 2>/dev/null || echo "bucket $$b exists"
+        done
+        aws --endpoint-url http://minio:9000 s3 ls
     restart: "no"
 
   prometheus:
