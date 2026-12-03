@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 from sql_agent.pipeline.bronze import settings
+from sql_agent.pipeline.bronze.historical_loader import DIALECT_CANDIDATES, TIMESTAMP_CANDIDATES, pick_column
 from sql_agent.pipeline.bronze.quality import REQUIRED_FIELDS, check_event_quality
 
 try:
@@ -29,6 +30,12 @@ class BronzeContractTests(unittest.TestCase):
         self.assertEqual(settings.BRONZE_CHECKPOINT_PATH, "s3a://bronze/_checkpoints/valid_events")
         self.assertEqual(settings.BRONZE_TABLE_PATH, "s3a://bronze/events")
         self.assertEqual(settings.QUARANTINE_TABLE_PATH, "s3a://quarantine/bronze_events")
+
+    def test_historical_loader_picks_source_timestamp_and_dialect(self):
+        self.assertEqual(pick_column(["sample_id", "timestamp", "sql_dialect"], TIMESTAMP_CANDIDATES), "timestamp")
+        self.assertEqual(pick_column(["sample_id", "event_timestamp"], TIMESTAMP_CANDIDATES), "event_timestamp")
+        self.assertEqual(pick_column(["sample_id", "dialect"], DIALECT_CANDIDATES), "dialect")
+        self.assertIsNone(pick_column(["sample_id", "bad_sql"], TIMESTAMP_CANDIDATES))
 
 
 class BronzeQualityTests(unittest.TestCase):
