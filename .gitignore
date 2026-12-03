@@ -38,3 +38,6 @@ data/external/*
 !data/external/.gitkeep
 data/datasets/*
 !data/datasets/.gitkeep
+
+# Trained ML model artifacts (stored separately)
+models/error_classifier/codebert/
