@@ -11,7 +11,7 @@ from pathlib import Path
 import difflib
 from datetime import datetime, timezone
 from typing import Any, Literal, Optional, TypedDict
-
+from .rules.rule_engine import detect_error_type
 from pydantic import BaseModel, Field
 import sqlglot
 from sqlglot import exp
@@ -56,10 +56,18 @@ class DetectedError(BaseModel):
     location: Optional[str] = None
     description: str
     severity: Literal["low", "medium", "high"]
-    detection_method: Literal["sqlglot_parser", "schema_inspector", "ast_rules", "db_execution", "db_error_message", "expected_result"]
+    detection_method: Literal[
+        "sqlglot_parser",
+        "schema_inspector",
+        "ast_rules",
+        "db_execution",
+        "db_error_message",
+        "expected_result",
+        "rule_engine",
+        "codebert",
+    ]
     suggestion: Optional[str] = None
-
-
+    model_confidence: Optional[float] = None
 class Correction(BaseModel):
     sql: str
     rationale: str
@@ -280,28 +288,70 @@ def check_references(parsed, schema):
     return issues
 
 
+
 def execute_readonly(sql, engine, max_rows=100):
+    database = engine.dialect.name
+
     try:
         tree = sqlglot.parse_one(sql, read=DIALECT)
         if not isinstance(tree, (exp.Select, exp.Union)):
-            return {"ok": False, "error": "Only SELECT queries can be executed."}
+            return {
+                "ok": False,
+                "error": "Only SELECT queries can be executed.",
+                "sqlstate": None,
+                "database": database,
+            }
     except Exception as e:
-        return {"ok": False, "error": str(e).splitlines()[0]}
+        return {
+            "ok": False,
+            "error": str(e).splitlines()[0],
+            "sqlstate": None,
+            "database": database,
+        }
 
     try:
         with engine.connect() as conn:
-            if engine.dialect.name == "sqlite":
+            if database == "sqlite":
                 conn.execute(text("PRAGMA query_only = ON"))
             else:
                 conn.execute(text("SET TRANSACTION READ ONLY"))
                 conn.execute(text("SET LOCAL statement_timeout = '3s'"))
+
             result = conn.execute(text(sql))
             cols = list(result.keys())
             rows = [tuple(r) for r in result.fetchmany(max_rows)]
             conn.rollback()
-        return {"ok": True, "columns": cols, "rows": rows}
+
+        return {
+            "ok": True,
+            "columns": cols,
+            "rows": rows,
+            "database": database,
+            "sqlstate": None,
+        }
+
     except Exception as e:
-        return {"ok": False, "error": str(e).splitlines()[0]}
+        original_error = getattr(e, "orig", e)
+
+        sqlstate = (
+            getattr(original_error, "sqlstate", None)
+            or getattr(original_error, "pgcode", None)
+        )
+
+        diagnostic = getattr(original_error, "diag", None)
+        primary_message = getattr(diagnostic, "message_primary", None)
+
+        error_message = (
+            primary_message
+            or str(original_error).splitlines()[0]
+        )
+
+        return {
+            "ok": False,
+            "error": error_message,
+            "sqlstate": sqlstate,
+            "database": database,
+        }
 
 
 def same_rows(actual, expected):
@@ -454,6 +504,70 @@ def classify_db_error(msg, method="db_execution"):
         cat = "EXECUTION_ERROR"
     return DetectedError(category=cat, description=msg, severity="high", detection_method=method)
 
+_CODEBERT_CLASSIFIER = None
+_CODEBERT_LOAD_ATTEMPTED = False
+
+
+def predict_with_codebert(sql, error_message):
+    """Load CodeBERT once and use it for PostgreSQL errors when needed."""
+    global _CODEBERT_CLASSIFIER, _CODEBERT_LOAD_ATTEMPTED
+
+    if not _CODEBERT_LOAD_ATTEMPTED:
+        _CODEBERT_LOAD_ATTEMPTED = True
+
+        try:
+            from .ml.predict import CodeBERTClassifier
+
+            _CODEBERT_CLASSIFIER = CodeBERTClassifier()
+
+        except Exception:
+            _CODEBERT_CLASSIFIER = None
+
+    if _CODEBERT_CLASSIFIER is None:
+        return None
+
+    try:
+        return _CODEBERT_CLASSIFIER.predict(sql, error_message)
+    except Exception:
+        return None
+
+
+def classify_postgres_error(sql, message, sqlstate=None):
+    """Classify PostgreSQL errors using SQLSTATE, rules, then CodeBERT."""
+
+    label_to_category = {
+        "syntax_error": "SYNTAX_ERROR",
+        "invalid_table": "INVALID_TABLE",
+        "invalid_column": "INVALID_COLUMN",
+        "wrong_join": "JOIN_ERROR",
+        "missing_group_by": "GROUP_BY_ERROR",
+    }
+
+    # First: use PostgreSQL SQLSTATE and the existing rule engine.
+    rule_label = detect_error_type(sqlstate, message)
+
+    if rule_label in label_to_category:
+        return DetectedError(
+            category=label_to_category[rule_label],
+            description=message,
+            severity="high",
+            detection_method="rule_engine",
+        )
+
+    # Second: use CodeBERT only if the rules cannot classify the error.
+    prediction = predict_with_codebert(sql, message)
+
+    if prediction:
+        return DetectedError(
+            category=prediction["error_category"],
+            description=message,
+            severity="high",
+            detection_method="codebert",
+            model_confidence=prediction["confidence"],
+        )
+
+    # Final fallback: preserve the existing regex-based classifier.
+    return classify_db_error(message)
 
 def enrich_db_error(err, msg, schema):
     if err.category not in ("INVALID_COLUMN", "INVALID_TABLE") or not schema:
@@ -472,25 +586,87 @@ def enrich_db_error(err, msg, schema):
 
 def classify(state):
     errors = list(state.get("errors", []))
+
     msg = state.get("db_error_message")
-    if msg and not errors:
-        err = classify_db_error(msg, method="db_error_message")
-        errors.append(enrich_db_error(err, msg, state.get("schema") or {}))
     r = state.get("db_result")
+
+    engine = state.get("db_engine")
+    engine_dialect = getattr(
+        getattr(engine, "dialect", None),
+        "name",
+        None,
+    )
+
+    # Determine the actual database dialect.
+    database = (
+        (r or {}).get("database")
+        or engine_dialect
+    )
+
+    # External database error message.
+    if msg and not errors:
+        if database == "postgresql":
+            err = classify_postgres_error(
+                sql=state["original_sql"],
+                message=msg,
+            )
+        else:
+            err = classify_db_error(
+                msg,
+                method="db_error_message",
+            )
+
+        errors.append(
+            enrich_db_error(err, msg, state.get("schema") or {})
+        )
+
+    # Error returned from actual query execution.
     if not errors and r:
         if not r["ok"]:
-            errors.append(classify_db_error(r["error"]))
+            if database == "postgresql":
+                err = classify_postgres_error(
+                    sql=state["original_sql"],
+                    message=r["error"],
+                    sqlstate=r.get("sqlstate"),
+                )
+            else:
+                err = classify_db_error(
+                    r["error"],
+                    method="db_execution",
+                )
+
+            errors.append(
+                enrich_db_error(
+                    err,
+                    r["error"],
+                    state.get("schema") or {},
+                )
+            )
+
         elif state.get("expected_rows") is not None:
             if not same_rows(r["rows"], state["expected_rows"]):
                 errors.append(DetectedError(
-                    category="LOGICAL_SUSPECTED", severity="medium", detection_method="expected_result",
-                    description="The query runs but its rows differ from the expected result."))
+                    category="LOGICAL_SUSPECTED",
+                    severity="medium",
+                    detection_method="expected_result",
+                    description=(
+                        "The query runs but its rows differ "
+                        "from the expected result."
+                    ),
+                ))
+
         elif len(r["rows"]) == 0:
             errors.append(DetectedError(
-                category="LOGICAL_SUSPECTED", severity="low", detection_method="db_execution",
-                description="The query returned 0 rows. It may be intended, or a filter may be wrong."))
-    return {"errors": errors}
+                category="LOGICAL_SUSPECTED",
+                severity="low",
+                detection_method="db_execution",
+                description=(
+                    "The query returned 0 rows. It may be intended, "
+                    "or a filter may be wrong."
+                ),
+            ))
 
+    return {"errors": errors}
 
 def ask_clarify(state):
     q = ("The query returned no rows. Is that what you expected? If not, tell me which rows "

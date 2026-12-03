@@ -21,8 +21,21 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6"]
-bronze = ["pyspark>=3.5", "delta-spark>=3.2"]
+dev = [
+    "pytest>=8",
+    "ruff>=0.6",
+]
+
+bronze = [
+    "pyspark>=3.5",
+    "delta-spark>=3.2",
+]
+
+ml = [
+    "torch>=2.2",
+    "transformers>=4.40,<5",
+    "safetensors>=0.4",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]
