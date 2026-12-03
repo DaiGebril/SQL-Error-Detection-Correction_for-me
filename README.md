@@ -120,7 +120,7 @@ flowchart LR
 |---|---|---|
 | Interface | Streamlit (now), FastAPI (next) | User input and results |
 | Agent | LangGraph, SQLGlot, SQLAlchemy | Analysis, correction, verification |
-| Language model | OpenAI (optional) | Explanations and fixes for cases rules cannot handle |
+| Language model | Groq, Llama 3.3 70B (optional) | Explanations and fixes for cases rules cannot handle |
 | Streaming | Apache Kafka | Decouples the API from storage and analytics |
 | Storage | MinIO, Delta Lake (Parquet) | Bronze, Silver, Gold data lake |
 | Processing | Apache Spark | Cleaning, deduplication, aggregation, features |
@@ -200,7 +200,7 @@ python -m venv .venv
 source .venv/bin/activate            # Windows PowerShell: .venv\Scripts\Activate.ps1
 
 pip install -e ".[dev]"
-cp .env.example .env                 # optional: add OPENAI_API_KEY
+cp .env.example .env                 # optional: add GROQ_API_KEY
 ```
 
 The platform works without an API key. Rule-based detection and fixes run offline. The key only enables the LLM explanations and LLM fixes.
@@ -247,10 +247,14 @@ Copy `.env.example` to `.env` and adjust:
 
 | Variable | Purpose | Default |
 |---|---|---|
-| `OPENAI_API_KEY` | Enables LLM explanations and fixes | empty (offline mode) |
-| `EXPLAINER_MODEL` | Model for explanations | `gpt-4o-mini` |
-| `FIXER_MODEL` | Model for SQL corrections | `gpt-4o` |
+| `GROQ_API_KEY` | Enables LLM explanations and fixes | empty (offline mode) |
+| `EXPLAINER_MODEL` | Groq model for explanations | `llama-3.3-70b-versatile` |
+| `FIXER_MODEL` | Groq model for SQL corrections | `llama-3.3-70b-versatile` |
 | `DB_URL` | Real PostgreSQL database for read-only execution | built-in SQLite demo |
+| `AGENT_PUBLISH_EVENTS` | `1` sends every analysis and approval to Kafka (`sql_queries`), so the pipeline sees real results | `0` (off) |
+| `AGENT_USER_ID` | User id written in those events by the Streamlit app | `streamlit_user` |
+| `CODEBERT_MIN_CONFIDENCE` | Minimum CodeBERT confidence; below it the regex fallback is used | `0.9` |
+| `SILVER_SALT` | Secret for hashing user ids in Silver (required by the Silver job) | none |
 
 Restart the app after changing `.env`.
 

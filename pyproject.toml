@@ -10,7 +10,7 @@ requires-python = ">=3.10"
 dependencies = [
     "streamlit>=1.36",
     "langgraph>=0.2",
-    "langchain-openai>=0.1",
+    "langchain-groq>=0.2",
     "sqlglot>=25",
     "sqlalchemy>=2.0",
     "pydantic>=2.7",
@@ -18,6 +18,8 @@ dependencies = [
     "confluent-kafka>=2.4",
     "jsonschema>=4.21",
     "prometheus-client>=0.20",
+    "psycopg2-binary>=2.9",
+    "pandas>=2.0",
 ]
 
 [project.optional-dependencies]

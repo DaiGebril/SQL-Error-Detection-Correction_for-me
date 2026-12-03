@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://example.local/schemas/query_event.schema.json",
   "title": "QueryEvent",
-  "description": "One SQL query submitted by a user. Shared contract between the simulator (member 1), Kafka (member 2), Bronze (member 3) and Silver (member 4). Field names match the event simulator.",
+  "description": "One SQL query submitted by a user. Shared contract between the simulator (member 1), Kafka (member 2), Bronze (member 3) and Silver (member 4). Field names match the event simulator. The agent adds its analysis result in the optional analysis fields.",
   "type": "object",
   "required": [
     "event_id",
@@ -44,7 +44,12 @@
     },
     "event_type": {
       "type": "string",
-      "enum": ["query_submitted", "query_executed", "feedback"]
+      "enum": [
+        "query_submitted",
+        "query_executed",
+        "query_analyzed",
+        "feedback"
+      ]
     },
     "source": {
       "type": "string",
@@ -52,7 +57,11 @@
     },
     "sql_dialect": {
       "type": "string",
-      "enum": ["postgres", "mysql", "sqlite"],
+      "enum": [
+        "postgres",
+        "mysql",
+        "sqlite"
+      ],
       "default": "postgres"
     },
     "schema": {
@@ -60,15 +69,104 @@
       "description": "Optional DDL or a short description of the tables."
     },
     "error_message": {
-      "type": ["string", "null"]
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "sqlstate": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "pattern": "^[0-9A-Z]{5}$"
     },
     "execution_time_ms": {
-      "type": ["number", "null"],
+      "type": [
+        "number",
+        "null"
+      ],
       "minimum": 0
+    },
+    "request_id": {
+      "type": "string",
+      "description": "Agent request id. Links a query_analyzed event to its feedback event."
+    },
+    "analysis_status": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "rejected",
+        "no_errors_detected",
+        "needs_clarification",
+        "fixed_verified",
+        "fixed_unverified",
+        "unresolved",
+        null
+      ]
+    },
+    "error_categories": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "SYNTAX_ERROR",
+          "INVALID_TABLE",
+          "INVALID_COLUMN",
+          "JOIN_ERROR",
+          "GROUP_BY_ERROR",
+          "DATA_TYPE_ERROR",
+          "CONSTRAINT_VIOLATION",
+          "LOGICAL_SUSPECTED",
+          "EXECUTION_ERROR"
+        ]
+      },
+      "description": "Error categories the agent found. Empty when none."
+    },
+    "validation_status": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "not_run",
+        "verified",
+        "unverified",
+        "failed",
+        null
+      ]
+    },
+    "retries_used": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "confidence": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 1
+    },
+    "corrected_sql": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 10000,
+      "description": "The last proposed correction. Masked in Silver like sql_text."
+    },
+    "approved": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "Feedback events: true when the user approved the correction."
     }
   },
   "additionalProperties": false

@@ -1,8 +1,4 @@
-"""Handles late-arriving events with watermarks.
+"""Late events (flag_late) is implemented in clean_job.py.
 
-Owner: member 4
-Status: TODO
+Owner: member 4. This file is kept so old imports and links still work.
 """
-
-# TODO: Set the watermark duration in config
-# TODO: Document what happens to events after the watermark

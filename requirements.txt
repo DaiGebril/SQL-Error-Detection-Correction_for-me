@@ -1,6 +1,6 @@
 streamlit>=1.36
 langgraph>=0.2
-langchain-openai>=0.1
+langchain-groq>=0.2
 sqlglot>=25
 sqlalchemy>=2.0
 pydantic>=2.7

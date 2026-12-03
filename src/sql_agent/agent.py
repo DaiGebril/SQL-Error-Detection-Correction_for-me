@@ -13,10 +13,12 @@ import difflib
 from datetime import datetime, timezone
 from typing import Any, Literal, Optional, TypedDict
 
+from .events.publish import publish as publish_event
 from .rules.rule_engine import detect_error_type
 from pydantic import BaseModel, Field
 import sqlglot
 from sqlglot import exp
+from sqlglot.optimizer.scope import Scope, traverse_scope
 from sqlalchemy import create_engine, text
 from sqlalchemy.pool import StaticPool
 from langgraph.graph import StateGraph, END
@@ -32,8 +34,6 @@ DESTRUCTIVE = re.compile(
     r"^\s*(DROP|DELETE|UPDATE|INSERT|ALTER|TRUNCATE|GRANT|CREATE)\b",
     re.IGNORECASE,
 )
-
-print("SQLGlot", sqlglot.__version__)
 
 
 ErrorCategory = Literal[
@@ -125,6 +125,7 @@ class GraphState(TypedDict, total=False):
     rejection_reason: Optional[str]
     parsed: dict
     schema: dict
+    primary_keys: dict
     issues: list
     errors: list
     db_result: Optional[dict]
@@ -135,15 +136,92 @@ class GraphState(TypedDict, total=False):
     validation_status: str
     retry_count: int
     clarification_question: Optional[str]
+    fix_exhausted: bool
     final_report: FinalReport
+
+
+def _token_join_flags(sql, dialect):
+    """Return [(start, explicit_cross)] for every JOIN keyword in the SQL text.
+
+    SQLGlot stores a bare "JOIN t" (no ON) as kind=CROSS, exactly like an
+    explicit "CROSS JOIN t", so the tokens are the only way to tell them apart.
+    """
+    try:
+        tokens = sqlglot.Dialect.get_or_raise(dialect).tokenize(sql)
+    except Exception:
+        return None
+    flags = []
+    for i, tok in enumerate(tokens):
+        if tok.token_type.name == "JOIN":
+            prev = tokens[i - 1].token_type.name if i else ""
+            flags.append((tok.start, prev == "CROSS"))
+    return flags
+
+
+def _node_start(node):
+    starts = [
+        n.meta["start"] for n in node.walk()
+        if isinstance(getattr(n, "meta", None), dict) and "start" in n.meta
+    ]
+    return min(starts) if starts else None
+
+
+def _join_is_explicit_cross(join, join_flags, sql):
+    pos = _node_start(join.this)
+    if join_flags is None or pos is None:
+        return bool(re.search(r"\bCROSS\s+JOIN\b", sql, re.IGNORECASE))
+    before = [explicit for start, explicit in join_flags if start < pos]
+    return bool(before) and before[-1]
+
+
+def _select_scopes(tree):
+    """Every SELECT in the query (root, subqueries, CTEs, derived tables) as a scope."""
+    try:
+        scopes = list(traverse_scope(tree))
+    except Exception:
+        return []
+    return [s for s in scopes if isinstance(s.expression, exp.Select)]
+
+
+def _owned_by(node, select):
+    """True when the node belongs to this SELECT and not to a nested subquery."""
+    return node.find_ancestor(exp.Select) is select
+
+
+def _in_aggregate(node, select):
+    anc = node.find_ancestor(exp.AggFunc, exp.Select)
+    return isinstance(anc, exp.AggFunc) and _owned_by(anc, select)
+
+
+def _is_linked(alias, select):
+    """True when a WHERE or ON condition of this SELECT ties `alias` to another table.
+
+    Used for comma joins ("FROM a, b"): without such a condition every row of
+    one table pairs with every row of the other (cartesian product).
+    """
+    conditions = [select.args.get("where")] + [
+        j.args.get("on") for j in select.args.get("joins") or []
+    ]
+    for cond in conditions:
+        if cond is None:
+            continue
+        for pred in cond.find_all(exp.Predicate):
+            if not _owned_by(pred, select):
+                continue
+            cols = [c for c in pred.find_all(exp.Column) if _owned_by(c, select)]
+            qualifiers = {c.table for c in cols}
+            if "" in qualifiers and len(cols) > 1:
+                return True  # unqualified columns: cannot tell, assume linked
+            if alias in qualifiers and len(qualifiers) > 1:
+                return True
+    return False
 
 
 def parse_sql(sql, dialect=DIALECT):
     r = {
         "ok": False, "error": None, "statement": None,
-        "tables": [], "table_aliases": {}, "columns": [],
-        "select_aliases": [], "select_plain_cols": [], "group_cols": [],
-        "has_aggregate": False, "joins": [], "clauses": [],
+        "tables": [], "joins": [], "clauses": [], "tree": None,
+        "scope_errors": [],
     }
     try:
         tree = sqlglot.parse_one(sql, read=dialect)
@@ -152,54 +230,177 @@ def parse_sql(sql, dialect=DIALECT):
         return r
 
     r["ok"] = True
+    r["tree"] = tree
     r["statement"] = type(tree).__name__
-    r["explicit_cross"] = bool(
-        re.search(r"\bCROSS\s+JOIN\b", sql, re.IGNORECASE)
-    )
-    tables = list(tree.find_all(exp.Table))
-    r["tables"] = sorted({t.name for t in tables})
-    r["table_aliases"] = {t.alias_or_name: t.name for t in tables}
-    r["columns"] = [
-        (c.table or None, c.name)
-        for c in tree.find_all(exp.Column) if c.name
-    ]
 
-    selects = getattr(tree, "selects", [])
-    r["select_aliases"] = [
-        p.alias for p in selects if isinstance(p, exp.Alias)
-    ]
-    for p in selects:
-        for c in p.find_all(exp.Column):
-            if not c.find_ancestor(exp.AggFunc):
-                r["select_plain_cols"].append(c.name)
+    scopes = _select_scopes(tree)
+    tables = set()
+    for scope in scopes:
+        for _, (_, source) in scope.selected_sources.items():
+            if isinstance(source, exp.Table) and not source.args.get("db"):
+                tables.add(source.name)
+    r["tables"] = sorted(tables)
 
-    group = tree.args.get("group")
-    if group:
-        r["group_cols"] = [
-            c.name for c in group.find_all(exp.Column)
-        ]
+    join_flags = _token_join_flags(sql, dialect)
+    for scope in scopes:
+        # In PostgreSQL a comma binds weaker than JOIN: in "a, b JOIN c ON ..."
+        # the ON condition can only see b and c. Track the visible group.
+        # SQLGlot >= 28 names the key "from_", older versions "from".
+        from_ = scope.expression.args.get("from_") or scope.expression.args.get("from")
+        group = {from_.this.alias_or_name} if from_ is not None else set()
+        earlier = set()
+        for j in scope.expression.args.get("joins") or []:
+            alias = j.this.alias_or_name
+            is_comma = not (
+                j.args.get("kind") or j.args.get("side")
+                or j.args.get("on") is not None or j.args.get("using")
+                or j.args.get("method")
+            )
+            if is_comma:
+                earlier |= group
+                group = {alias}
+            else:
+                group.add(alias)
+                on = j.args.get("on")
+                hidden = sorted({
+                    c.table for c in (on.find_all(exp.Column) if on is not None else [])
+                    if c.table in earlier and c.table not in group
+                })
+                if hidden:
+                    r["scope_errors"].append(
+                        f"The ON condition of the JOIN with '{alias}' uses "
+                        f"{', '.join(repr(h) for h in hidden)}, which is listed before a comma "
+                        "and is not visible there. Write the comma as JOIN ... ON."
+                    )
 
-    r["has_aggregate"] = bool(list(tree.find_all(exp.AggFunc)))
-
-    for j in tree.args.get("joins") or []:
-        r["joins"].append({
-            "table": j.this.name if isinstance(j.this, exp.Table) else None,
-            "has_on": j.args.get("on") is not None,
-            "kind": str(j.args.get("kind") or "").upper(),
-        })
+        for j in scope.expression.args.get("joins") or []:
+            kind = str(j.args.get("kind") or "").upper()
+            method = str(j.args.get("method") or "").upper()
+            has_condition = bool(
+                j.args.get("on") is not None
+                or j.args.get("using")
+                or method == "NATURAL"
+            )
+            if kind == "CROSS":
+                needs_condition = not _join_is_explicit_cross(j, join_flags, sql)
+            elif kind or j.args.get("side"):
+                needs_condition = True
+            else:
+                # Comma join ("FROM a, b"): valid when WHERE links the tables.
+                needs_condition = not _is_linked(
+                    j.this.alias_or_name, scope.expression
+                )
+            r["joins"].append({
+                "table": (
+                    j.this.name if isinstance(j.this, exp.Table)
+                    else j.this.alias_or_name
+                ),
+                "has_on": has_condition or not needs_condition,
+                "kind": kind,
+                "in_root": scope.is_root,
+            })
 
     for key in ["from", "joins", "where", "group", "having", "order", "limit"]:
-        if tree.args.get(key):
+        if tree.args.get(key) or tree.args.get(key + "_"):
             r["clauses"].append(key.upper())
 
     return r
 
 
-def ast_rules(p):
-    """Structural rules that SQLGlot parses fine but are logically dangerous."""
+def _group_issues(scope, schema, primary_keys):
+    """Columns selected next to an aggregate but neither grouped nor aggregated."""
+    sel = scope.expression
+    group = sel.args.get("group")
+    if group is not None and any(
+        group.args.get(k) for k in ("rollup", "cube", "grouping_sets")
+    ):
+        return []
+
+    aggregates = [
+        a for a in sel.find_all(exp.AggFunc)
+        if _owned_by(a, sel)
+        and not isinstance(a.find_ancestor(exp.Window, exp.Select), exp.Window)
+    ]
+    if not aggregates and group is None:
+        return []
+
+    selects = sel.selects
+    alias_map = {p.alias: p.this for p in selects if isinstance(p, exp.Alias)}
+    grouped_sql = set()
+    grouped_cols = set()
+    for g in (group.expressions if group is not None else []):
+        target = g
+        if isinstance(g, exp.Literal) and not g.is_string and str(g.this).isdigit():
+            idx = int(g.this) - 1
+            if 0 <= idx < len(selects):
+                target = selects[idx].unalias()
+        elif isinstance(g, exp.Column) and not g.table and g.name in alias_map:
+            target = alias_map[g.name]
+        grouped_sql.add(target.sql(dialect=DIALECT).lower())
+        if isinstance(target, exp.Column):
+            grouped_cols.add(target.name)
+
+    # Real tables in this scope: alias -> table name
+    local_tables = {
+        alias: source.name
+        for alias, (_, source) in scope.selected_sources.items()
+        if isinstance(source, exp.Table)
+    }
+    local_names = set(scope.selected_sources)
+
+    # PostgreSQL: grouping by a table's primary key makes all its columns valid.
+    covered = {
+        alias for alias, table in local_tables.items()
+        if primary_keys.get(table)
+        and set(primary_keys[table]) <= grouped_cols
+    }
+
+    def is_covered(col):
+        if col.table:
+            return col.table in covered
+        return any(
+            col.name in schema.get(local_tables[a], []) for a in covered
+        )
+
+    def is_local(col):
+        if col.table:
+            return col.table in local_names
+        for _, (_, source) in scope.selected_sources.items():
+            cols = _source_columns(source, schema)
+            if cols is None or col.name in cols:
+                return True
+        # Not found here: in a subquery it is an outer (correlated) reference.
+        return scope.is_root
+
+    missing, seen = [], set()
+    for p in selects:
+        e = p.unalias()
+        if isinstance(e, exp.Star) or e.sql(dialect=DIALECT).lower() in grouped_sql:
+            continue
+        for c in e.find_all(exp.Column):
+            if isinstance(c.this, exp.Star) or not _owned_by(c, sel):
+                continue
+            if _in_aggregate(c, sel) or c.name in grouped_cols:
+                continue
+            if is_covered(c) or not is_local(c):
+                continue
+            key = c.sql(dialect=DIALECT)
+            if key not in seen:
+                seen.add(key)
+                missing.append(key)
+    return missing
+
+
+def ast_rules(p, schema=None, primary_keys=None):
+    """Structural rules that SQLGlot parses fine but are logically dangerous.
+
+    Every SELECT (root, subqueries, CTEs) is checked on its own.
+    """
+    schema = schema or {}
+    primary_keys = primary_keys or {}
     errs = []
     for j in p["joins"]:
-        if not j["has_on"] and not p["explicit_cross"]:
+        if not j["has_on"]:
             errs.append(DetectedError(
                 category="JOIN_ERROR",
                 location=j["table"],
@@ -211,20 +412,30 @@ def ast_rules(p):
                 ),
             ))
 
-    if p["has_aggregate"] or p["group_cols"]:
-        group = set(p["group_cols"])
-        for col in dict.fromkeys(p["select_plain_cols"]):
-            if col not in group:
-                errs.append(DetectedError(
-                    category="GROUP_BY_ERROR",
-                    location=col,
-                    severity="high",
-                    detection_method="ast_rules",
-                    description=(
-                        f"Column '{col}' is selected next to an aggregate "
-                        "function but is not in GROUP BY."
-                    ),
-                ))
+    for message in p.get("scope_errors", []):
+        errs.append(DetectedError(
+            category="JOIN_ERROR",
+            severity="high",
+            detection_method="ast_rules",
+            description=message,
+        ))
+
+    p["group_fix_safe"] = True
+    tree = p.get("tree")
+    for scope in _select_scopes(tree) if tree is not None else []:
+        for col in _group_issues(scope, schema, primary_keys):
+            if not scope.is_root:
+                p["group_fix_safe"] = False
+            errs.append(DetectedError(
+                category="GROUP_BY_ERROR",
+                location=col,
+                severity="high",
+                detection_method="ast_rules",
+                description=(
+                    f"Column '{col}' is selected next to an aggregate "
+                    "function but is not in GROUP BY."
+                ),
+            ))
     return errs
 
 
@@ -305,10 +516,52 @@ def suggest(name, candidates):
     return match[0] if match else None
 
 
+def build_primary_keys(ddl, dialect=DIALECT):
+    """{table: [primary key columns]} from CREATE TABLE statements."""
+    keys = {}
+    try:
+        statements = sqlglot.parse(ddl, read=dialect)
+    except Exception:
+        return keys
+    for stmt in statements:
+        if not isinstance(stmt, exp.Create) or not isinstance(stmt.this, exp.Schema):
+            continue
+        table = stmt.this.this.name
+        cols = [
+            cd.name for cd in stmt.find_all(exp.ColumnDef)
+            if any(isinstance(c.kind, exp.PrimaryKeyColumnConstraint)
+                   for c in cd.args.get("constraints") or [])
+        ]
+        for pk in stmt.find_all(exp.PrimaryKey):
+            cols += [e.name for e in pk.expressions]
+        if cols:
+            keys[table] = cols
+    return keys
+
+
+def _source_columns(source, schema):
+    """Column names a FROM source exposes, or None when unknown (SELECT *)."""
+    if isinstance(source, exp.Table):
+        return set(schema[source.name]) if source.name in schema else None
+    if isinstance(source, Scope):
+        expr = source.expression
+        if isinstance(expr, exp.Select):
+            if any(isinstance(s, exp.Star) or (
+                isinstance(s, exp.Column) and isinstance(s.this, exp.Star)
+            ) for s in expr.selects):
+                return None
+            return set(expr.named_selects)
+        return None
+    return None
+
+
 def check_references(parsed, schema):
     issues = []
-    known_tables = set(schema)
+    tree = parsed.get("tree")
+    if tree is None:
+        return issues
 
+    known_tables = set(schema)
     for t in parsed["tables"]:
         if t not in known_tables:
             issues.append({
@@ -317,37 +570,58 @@ def check_references(parsed, schema):
                 "suggestion": suggest(t, known_tables),
             })
 
-    alias_map = parsed["table_aliases"]
-    select_aliases = set(parsed["select_aliases"])
-    visible_cols = {
-        c for t in parsed["tables"] if t in schema for c in schema[t]
-    }
     seen = set()
+    for scope in _select_scopes(tree):
+        select_aliases = {
+            p.alias for p in scope.expression.selects if isinstance(p, exp.Alias)
+        }
 
-    for qualifier, col in parsed["columns"]:
-        if col in select_aliases:
-            continue
+        # This scope's sources, then the outer scopes' (correlated subqueries).
+        chain, s = [], scope
+        while s is not None:
+            chain.append(s)
+            s = s.parent if not s.is_cte else None
 
-        if qualifier:
-            table = alias_map.get(qualifier, qualifier)
-            if table not in schema:
+        for col in scope.columns:
+            if isinstance(col.this, exp.Star) or not col.name:
                 continue
-            candidates = set(schema[table])
-            name = f"{qualifier}.{col}"
-        else:
-            candidates = visible_cols
-            name = col
+            if not _owned_by(col, scope.expression):
+                continue  # belongs to a nested subquery: checked in its own scope
+            if not col.table and col.name in select_aliases:
+                continue
 
-        if not candidates:
-            continue
+            if col.table:
+                source = None
+                for sc in chain:
+                    if col.table in sc.selected_sources:
+                        source = sc.selected_sources[col.table][1]
+                        break
+                if source is None:
+                    continue
+                candidates = _source_columns(source, schema)
+                name = f"{col.table}.{col.name}"
+            else:
+                candidates, unknown = set(), False
+                for sc in chain:
+                    for _, (_, source) in sc.selected_sources.items():
+                        cols = _source_columns(source, schema)
+                        if cols is None:
+                            unknown = True
+                        else:
+                            candidates |= cols
+                if unknown:
+                    continue
+                name = col.name
 
-        if col not in candidates and name not in seen:
-            seen.add(name)
-            issues.append({
-                "category": "INVALID_COLUMN",
-                "name": name,
-                "suggestion": suggest(col, candidates),
-            })
+            if not candidates:
+                continue
+            if col.name not in candidates and name not in seen:
+                seen.add(name)
+                issues.append({
+                    "category": "INVALID_COLUMN",
+                    "name": name,
+                    "suggestion": suggest(col.name, candidates),
+                })
 
     return issues
 
@@ -597,21 +871,16 @@ def understand(state):
 
 
 def inspect_schema(state):
-    if not state.get("schema_ddl") or not state["parsed"]["ok"]:
-        return {
-            "schema": (
-                build_schema(state["schema_ddl"])
-                if state.get("schema_ddl") else {}
-            ),
-            "issues": [],
-        }
+    ddl = state.get("schema_ddl")
+    schema = build_schema(ddl, state["dialect"]) if ddl else {}
+    primary_keys = build_primary_keys(ddl, state["dialect"]) if ddl else {}
 
-    schema = build_schema(
-        state["schema_ddl"], state["dialect"]
-    )
+    if not ddl or not state["parsed"]["ok"]:
+        return {"schema": schema, "primary_keys": primary_keys, "issues": []}
 
     return {
         "schema": schema,
+        "primary_keys": primary_keys,
         "issues": check_references(state["parsed"], schema),
     }
 
@@ -633,10 +902,13 @@ def detect(state):
             suggestion=issue["suggestion"],
         ))
 
-    if state["parsed"]["ok"]:
-        errors.extend(ast_rules(state["parsed"]))
+    parsed = dict(state["parsed"])
+    if parsed["ok"]:
+        errors.extend(ast_rules(
+            parsed, state.get("schema"), state.get("primary_keys")
+        ))
 
-    return {"errors": errors}
+    return {"errors": errors, "parsed": parsed}
 
 
 def execute(state):
@@ -716,8 +988,50 @@ def predict_with_codebert(sql, error_message):
         return None
 
 
+# SQLSTATE codes that mean a value has the wrong type.
+DATA_TYPE_SQLSTATES = {
+    "42804",  # datatype_mismatch
+    "42846",  # cannot_coerce
+    "22P02",  # invalid_text_representation, e.g. integer = 'abc'
+    "22007",  # invalid_datetime_format
+    "22008",  # datetime_field_overflow
+    "22003",  # numeric_value_out_of_range
+}
+TYPED_FUNCTIONS = {
+    "sum", "avg", "min", "max", "count", "round", "abs", "lower", "upper",
+    "length", "substring", "date_part", "extract", "to_char", "coalesce",
+}
+
+# CodeBERT was trained on five classes only, and its test score comes from the
+# error message (see docs/reports/ml_evaluation.md). It is therefore used only when
+# there is no SQLSTATE, and only when it is confident.
+CODEBERT_MIN_CONFIDENCE = float(os.getenv("CODEBERT_MIN_CONFIDENCE", "0.9"))
+
+
+def is_data_type_error(sqlstate, message):
+    code = (sqlstate or "").strip()
+    text_ = (message or "").lower()
+    if code in DATA_TYPE_SQLSTATES:
+        return True
+    if "operator does not exist" in text_ or "invalid input syntax for type" in text_:
+        return True
+    m = re.search(r"function (\w+)\(", text_)
+    return bool(
+        m and "does not exist" in text_ and m.group(1) in TYPED_FUNCTIONS
+    )
+
+
 def classify_postgres_error(sql, message, sqlstate=None):
-    """Classify PostgreSQL errors using SQLSTATE, rules, then CodeBERT."""
+    """Classify PostgreSQL errors: data-type codes, the SQLSTATE rule engine,
+    then CodeBERT (only without a SQLSTATE), then the regex fallback."""
+
+    if is_data_type_error(sqlstate, message):
+        return DetectedError(
+            category="DATA_TYPE_ERROR",
+            description=message,
+            severity="high",
+            detection_method="rule_engine",
+        )
 
     label_to_category = {
         "syntax_error": "SYNTAX_ERROR",
@@ -737,9 +1051,11 @@ def classify_postgres_error(sql, message, sqlstate=None):
             detection_method="rule_engine",
         )
 
-    prediction = predict_with_codebert(sql, message)
+    prediction = None
+    if not sqlstate:
+        prediction = predict_with_codebert(sql, message)
 
-    if prediction:
+    if prediction and prediction.get("confidence", 0) >= CODEBERT_MIN_CONFIDENCE:
         return DetectedError(
             category=prediction["error_category"],
             description=message,
@@ -939,11 +1255,11 @@ def add_to_group_by(sql, cols, dialect=DIALECT):
     if group is None:
         tree.set(
             "group",
-            exp.Group(expressions=[exp.column(c) for c in cols]),
+            exp.Group(expressions=[exp.to_column(c) for c in cols]),
         )
     else:
         for c in cols:
-            group.append("expressions", exp.column(c))
+            group.append("expressions", exp.to_column(c))
 
     return tree.sql(dialect=dialect)
 
@@ -960,7 +1276,7 @@ def fix(state):
     group_only = bool(errors) and all(
         e.category == "GROUP_BY_ERROR"
         for e in errors
-    )
+    ) and state["parsed"].get("group_fix_safe", True)
 
     if retry == 0 and group_only:
         new_sql = add_to_group_by(
@@ -1039,7 +1355,15 @@ def fix(state):
                 ),
             ))
 
-    return {"corrections": corrections}
+    if not corrections and retry > 0:
+        # No new attempt (for example the LLM is off): keep the last failed
+        # correction in the report and stop retrying.
+        return {
+            "corrections": list(state.get("corrections") or []),
+            "fix_exhausted": True,
+        }
+
+    return {"corrections": corrections, "fix_exhausted": False}
 
 
 def same_or_none(x):
@@ -1064,7 +1388,9 @@ def verify(state):
             detail=p["error"],
         ))
     else:
-        static = ast_rules(p)
+        static = ast_rules(
+            p, state.get("schema"), state.get("primary_keys")
+        )
 
         checks.append(ValidationResult(
             check="parse",
@@ -1246,7 +1572,10 @@ def report(state):
         db_error_message=state.get("db_error_message"),
         explanation_source=state.get("explanation_source"),
         retries_used=state.get("retry_count", 0),
-        approval_required=bool(corrections),
+        approval_required=(
+            bool(corrections)
+            and status in ("fixed_verified", "fixed_unverified")
+        ),
         summary=summary,
     )
 
@@ -1293,6 +1622,10 @@ def route_after_classify(state):
         return "ask_clarify"
 
     return "explain"
+
+
+def route_after_fix(state):
+    return "report" if state.get("fix_exhausted") else "verify"
 
 
 def route_after_verify(state):
@@ -1348,7 +1681,11 @@ builder.add_conditional_edges(
 
 builder.add_edge("ask_clarify", "report")
 builder.add_edge("explain", "fix")
-builder.add_edge("fix", "verify")
+builder.add_conditional_edges(
+    "fix",
+    route_after_fix,
+    {"verify": "verify", "report": "report"},
+)
 
 builder.add_conditional_edges(
     "verify",
@@ -1368,7 +1705,11 @@ def analyze(
     expected_behavior=None,
     db_error_message=None,
     db_engine=None,
+    user_id=None,
+    session_id=None,
+    database="demo",
 ):
+    """Analyze one query. With AGENT_PUBLISH_EVENTS=1 the result is also sent to Kafka."""
     state = graph.invoke({
         "request_id": str(uuid.uuid4()),
         "original_sql": sql,
@@ -1383,10 +1724,15 @@ def analyze(
         ),
     })
 
-    return state["final_report"]
+    final = state["final_report"]
+    publish_event(
+        final, "query_analyzed",
+        user_id=user_id, session_id=session_id, database=database,
+    )
+    return final
 
 
-def approve_correction(report_obj):
+def approve_correction(report_obj, user_id=None, session_id=None, database="demo"):
     if not report_obj.corrections:
         raise ValueError("There is no correction to approve.")
 
@@ -1401,4 +1747,8 @@ def approve_correction(report_obj):
         "status": report_obj.status,
     })
 
+    publish_event(
+        approved, "feedback",
+        user_id=user_id, session_id=session_id, database=database,
+    )
     return approved

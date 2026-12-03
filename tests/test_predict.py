@@ -1,6 +1,8 @@
-﻿import pytest
+import pytest
 
-from src.sql_agent.ml.predict import (
+pytest.importorskip("torch")  # the ML extra is optional: pip install -e ".[ml]"
+
+from sql_agent.ml.predict import (
     CodeBERTClassifier,
     DEFAULT_MODEL_DIR,
     LABEL_TO_CATEGORY,

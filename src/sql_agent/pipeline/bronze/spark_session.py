@@ -22,6 +22,8 @@ def build_spark_session(app_name: str = "sql-agent-bronze", master: str | None =
         .config("spark.jars.packages", SPARK_PACKAGES)
         .config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension")
         .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog")
+        # New optional event fields (analysis results) are added to existing tables.
+        .config("spark.databricks.delta.schema.autoMerge.enabled", "true")
         .config("spark.hadoop.fs.s3a.endpoint", settings.MINIO_ENDPOINT)
         .config("spark.hadoop.fs.s3a.access.key", settings.MINIO_ACCESS_KEY)
         .config("spark.hadoop.fs.s3a.secret.key", settings.MINIO_SECRET_KEY)

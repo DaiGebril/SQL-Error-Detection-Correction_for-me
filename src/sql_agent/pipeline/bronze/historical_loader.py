@@ -15,6 +15,15 @@ log = logging.getLogger(__name__)
 
 
 TIMESTAMP_CANDIDATES = ("event_timestamp", "timestamp", "created_at")
+
+# Dataset labels (error_type) -> agent error categories (event schema).
+LABEL_TO_CATEGORY = {
+    "syntax_error": "SYNTAX_ERROR",
+    "invalid_table": "INVALID_TABLE",
+    "invalid_column": "INVALID_COLUMN",
+    "wrong_join": "JOIN_ERROR",
+    "missing_group_by": "GROUP_BY_ERROR",
+}
 DIALECT_CANDIDATES = ("sql_dialect", "dialect")
 
 
@@ -57,6 +66,19 @@ def load_historical(input_path: Path | str | None = None, target_path: str | Non
         else F.lit("postgres")
     )
 
+    if "error_type" in raw_df.columns:
+        mapping = F.create_map(*[F.lit(x) for kv in LABEL_TO_CATEGORY.items() for x in kv])
+        category = mapping[F.col("error_type")]
+        categories_expr = F.when(category.isNotNull(), F.array(category)).otherwise(
+            F.array().cast("array<string>")
+        )
+    else:
+        categories_expr = F.lit(None).cast("array<string>")
+    corrected_expr = (
+        F.col("fixed_sql").cast("string") if "fixed_sql" in raw_df.columns
+        else F.lit(None).cast("string")
+    )
+
     bronze_df = raw_df.select(
         F.concat(F.lit("hist-"), F.col("sample_id").cast("string")).alias("event_id"),
         F.coalesce(F.col("source_id").cast("string"), F.lit("historical_user")).alias("user_id"),
@@ -71,6 +93,15 @@ def load_historical(input_path: Path | str | None = None, target_path: str | Non
         F.col("error_message").cast("string").alias("error_message"),
         F.col("sqlstate").cast("string").alias("sqlstate"),
         F.lit(None).cast("double").alias("execution_time_ms"),
+        # Same analysis columns as the streaming job, so both can append to one Delta table.
+        F.lit(None).cast("string").alias("request_id"),
+        F.lit(None).cast("string").alias("analysis_status"),
+        categories_expr.alias("error_categories"),
+        F.lit(None).cast("string").alias("validation_status"),
+        F.lit(None).cast("int").alias("retries_used"),
+        F.lit(None).cast("double").alias("confidence"),
+        corrected_expr.alias("corrected_sql"),
+        F.lit(None).cast("boolean").alias("approved"),
         F.lit("historical").alias("kafka_topic"),
         F.lit(0).cast("int").alias("kafka_partition"),
         F.monotonically_increasing_id().cast("long").alias("kafka_offset"),
@@ -85,18 +116,34 @@ def load_historical(input_path: Path | str | None = None, target_path: str | Non
     valid_count = valid_df.count()
     quarantine_count = quarantine_df.count()
 
-    if valid_count > 0:
-        valid_df.write.format("delta").mode("append").partitionBy("ingest_date").save(dst)
+    # event_id is deterministic ("hist-<sample_id>"), so a MERGE makes the load
+    # idempotent: running it again inserts nothing new.
+    inserted = _insert_new(spark, valid_df, dst) if valid_count > 0 else 0
     if quarantine_count > 0:
-        (
-            quarantine_df.write.format("delta")
-            .mode("append")
-            .partitionBy("ingest_date")
-            .save(settings.QUARANTINE_TABLE_PATH)
-        )
+        _insert_new(spark, quarantine_df, settings.QUARANTINE_TABLE_PATH)
 
-    log.info("Historical load finished: valid=%d quarantined=%d target=%s", valid_count, quarantine_count, dst)
-    return {"valid": valid_count, "quarantined": quarantine_count}
+    log.info("Historical load finished: valid=%d inserted=%d quarantined=%d target=%s",
+             valid_count, inserted, quarantine_count, dst)
+    return {"valid": valid_count, "inserted": inserted, "quarantined": quarantine_count}
+
+
+def _insert_new(spark, df, path):
+    """Append rows whose event_id is not in the Delta table yet. Returns rows inserted."""
+    from delta.tables import DeltaTable
+
+    if not DeltaTable.isDeltaTable(spark, path):
+        df.write.format("delta").mode("append").partitionBy("ingest_date").save(path)
+        return df.count()
+
+    table = DeltaTable.forPath(spark, path)
+    before = table.toDF().count()
+    (
+        table.alias("t")
+        .merge(df.dropDuplicates(["event_id"]).alias("s"), "t.event_id = s.event_id")
+        .whenNotMatchedInsertAll()
+        .execute()
+    )
+    return table.toDF().count() - before
 
 
 if __name__ == "__main__":

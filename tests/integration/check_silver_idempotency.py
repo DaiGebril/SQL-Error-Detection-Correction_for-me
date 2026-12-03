@@ -5,12 +5,13 @@ import sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 SILVER_DIR = os.path.join(ROOT, "src", "sql_agent", "pipeline", "silver")
-JOB = os.path.join(SILVER_DIR, "clean_job.py")
 METRICS = os.path.join(SILVER_DIR, "metrics.json")
 
 
 def run_job():
-    subprocess.run([sys.executable, JOB], check=True, cwd=ROOT)
+    env = {**os.environ, "PYTHONPATH": os.path.join(ROOT, "src")}
+    subprocess.run([sys.executable, "-m", "sql_agent.pipeline.silver.clean_job"],
+                   check=True, cwd=ROOT, env=env)
     with open(METRICS) as f:
         return json.load(f)["delta_rows"]
 

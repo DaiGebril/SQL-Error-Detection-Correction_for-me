@@ -7,6 +7,7 @@ Run from the project root:
 
 import json
 import os
+import uuid
 
 import streamlit as st
 
@@ -110,6 +111,9 @@ st.session_state.setdefault("behavior", "")
 st.session_state.setdefault("expected", "")
 st.session_state.setdefault("ddl", agent.SCHEMA_DDL)
 st.session_state.setdefault("report", None)
+# Identifies this browser session in the events sent to Kafka (AGENT_PUBLISH_EVENTS=1).
+st.session_state.setdefault("session_id", f"ui-{uuid.uuid4()}")
+USER_ID = os.getenv("AGENT_USER_ID", "streamlit_user")
 
 # CodeBERT result state
 st.session_state.setdefault("codebert_prediction", None)
@@ -165,7 +169,7 @@ def render_report(rep):
     if (
         rep.errors
         and rep.explanation_source == "template"
-        and os.getenv("OPENAI_API_KEY")
+        and os.getenv("GROQ_API_KEY")
     ):
         st.warning(
             "The LLM was not used for this explanation. Reason: "
@@ -287,7 +291,12 @@ def render_report(rep):
 
     # ---------- Approval ----------
 
-    if rep.corrections:
+    if rep.corrections and not rep.approval_required:
+        st.info(
+            "This correction did not pass validation, so it cannot be approved."
+        )
+
+    if rep.corrections and rep.approval_required:
 
         if rep.approved:
             st.success(
@@ -301,7 +310,11 @@ def render_report(rep):
             )
 
             if st.button("Approve correction", key="approve"):
-                st.session_state.report = agent.approve_correction(rep)
+                st.session_state.report = agent.approve_correction(
+                    rep,
+                    user_id=USER_ID,
+                    session_id=st.session_state.session_id,
+                )
                 st.rerun()
 
     # ---------- Additional Information ----------
@@ -324,7 +337,7 @@ with st.sidebar:
 
     st.header("Settings")
 
-    llm_on = bool(os.getenv("OPENAI_API_KEY"))
+    llm_on = bool(os.getenv("GROQ_API_KEY"))
 
     st.write(
         "LLM:",
@@ -630,6 +643,8 @@ if analyze_clicked:
             db_error_message=(
                 st.session_state.dbmsg or None
             ),
+            user_id=USER_ID,
+            session_id=st.session_state.session_id,
         )
 
 

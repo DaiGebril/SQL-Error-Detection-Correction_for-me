@@ -14,7 +14,7 @@ APP = Path(__file__).resolve().parents[2] / "ui" / "streamlit_app.py"
 
 @pytest.fixture
 def app(monkeypatch, tmp_path):
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
     monkeypatch.setattr(agent, "AUDIT_LOG", str(tmp_path / "audit.jsonl"))
     at = AppTest.from_file(str(APP), default_timeout=60)
     at.run()

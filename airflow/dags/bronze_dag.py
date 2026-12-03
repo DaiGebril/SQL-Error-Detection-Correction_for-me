@@ -1,4 +1,10 @@
-"""Airflow DAG for the Bronze jobs (historical load, streaming health check, Delta maintenance).
+"""Airflow DAGs for the Bronze jobs.
+
+- bronze_pipeline (daily): streaming health check, then Delta maintenance.
+- bronze_historical_load (manual): loads the historical dataset once.
+  It used to run every day inside bronze_pipeline and appended the same
+  62k rows again each time. It is idempotent now (MERGE on event_id), and
+  runs only when triggered.
 
 Owner: member 3
 """
@@ -7,8 +13,12 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 import urllib.request
 
-from airflow import DAG
-from airflow.operators.python import PythonOperator
+try:  # Airflow 3
+    from airflow.sdk import DAG
+    from airflow.providers.standard.operators.python import PythonOperator
+except ImportError:  # Airflow 2
+    from airflow import DAG
+    from airflow.operators.python import PythonOperator
 
 
 def _run_historical_load(**_context):
@@ -41,17 +51,12 @@ default_args = {
 with DAG(
     dag_id="bronze_pipeline",
     default_args=default_args,
-    description="Bronze layer historical ingestion, streaming health check, and Delta maintenance",
+    description="Bronze streaming health check and Delta maintenance",
     schedule="@daily",
     start_date=datetime(2026, 1, 1),
     catchup=False,
     tags=["bronze", "delta", "member-3"],
 ) as dag:
-    historical_load = PythonOperator(
-        task_id="historical_load",
-        python_callable=_run_historical_load,
-    )
-
     streaming_health = PythonOperator(
         task_id="streaming_health_check",
         python_callable=_check_streaming_health,
@@ -62,4 +67,19 @@ with DAG(
         python_callable=_run_maintenance,
     )
 
-    historical_load >> streaming_health >> delta_maintenance
+    streaming_health >> delta_maintenance
+
+
+with DAG(
+    dag_id="bronze_historical_load",
+    default_args=default_args,
+    description="One-off load of the historical dataset into Bronze (idempotent)",
+    schedule=None,
+    start_date=datetime(2026, 1, 1),
+    catchup=False,
+    tags=["bronze", "delta", "member-3"],
+) as historical_dag:
+    PythonOperator(
+        task_id="historical_load",
+        python_callable=_run_historical_load,
+    )

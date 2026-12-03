@@ -1,8 +1,4 @@
-"""Privacy: masks string and number literals and hashes user_id.
+"""Privacy: user_hash and SQL/error masking (transform, mask_sql_col, mask_error_col) is implemented in clean_job.py.
 
-Owner: member 4
-Status: TODO
+Owner: member 4. This file is kept so old imports and links still work.
 """
-
-# TODO: Reuse mask_literals from agent.py
-# TODO: Use a salted SHA-256 for user_id

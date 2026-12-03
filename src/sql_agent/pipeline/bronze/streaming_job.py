@@ -33,7 +33,22 @@ def get_event_struct_schema():
         T.StructField("error_message", T.StringType(), True),
         T.StructField("sqlstate", T.StringType(), True),
         T.StructField("execution_time_ms", T.DoubleType(), True),
+        # Analysis result, sent by the agent (events.publish). NULL for simulator events.
+        T.StructField("request_id", T.StringType(), True),
+        T.StructField("analysis_status", T.StringType(), True),
+        T.StructField("error_categories", T.ArrayType(T.StringType()), True),
+        T.StructField("validation_status", T.StringType(), True),
+        T.StructField("retries_used", T.IntegerType(), True),
+        T.StructField("confidence", T.DoubleType(), True),
+        T.StructField("corrected_sql", T.StringType(), True),
+        T.StructField("approved", T.BooleanType(), True),
     ])
+
+
+ANALYSIS_FIELDS = (
+    "request_id", "analysis_status", "error_categories", "validation_status",
+    "retries_used", "confidence", "corrected_sql", "approved",
+)
 
 
 def extract_src_ts_ms(headers_col):
@@ -70,6 +85,7 @@ def parse_kafka_records(raw_df):
             F.col("parsed.error_message").alias("error_message"),
             F.col("parsed.sqlstate").alias("sqlstate"),
             F.col("parsed.execution_time_ms").alias("execution_time_ms"),
+            *[F.col(f"parsed.{name}").alias(name) for name in ANALYSIS_FIELDS],
             F.col("topic").alias("kafka_topic"),
             F.col("partition").alias("kafka_partition"),
             F.col("offset").alias("kafka_offset"),
@@ -96,9 +112,14 @@ def write_batch(batch_df, batch_id: int, metrics: BronzeMetrics | None = None) -
 
         valid_count = valid_df.count()
         if valid_count > 0:
+            # txnAppId + txnVersion make the write idempotent: if Spark re-runs a
+            # micro-batch after a crash, Delta skips it instead of adding duplicates.
             (
                 valid_df.write.format("delta")
                 .mode("append")
+                .option("mergeSchema", "true")
+                .option("txnAppId", settings.BRONZE_TXN_APP_ID)
+                .option("txnVersion", batch_id)
                 .partitionBy("ingest_date")
                 .save(settings.BRONZE_TABLE_PATH)
             )
@@ -118,6 +139,9 @@ def write_batch(batch_df, batch_id: int, metrics: BronzeMetrics | None = None) -
             (
                 quarantine_df.write.format("delta")
                 .mode("append")
+                .option("mergeSchema", "true")
+                .option("txnAppId", settings.BRONZE_TXN_APP_ID + "-quarantine")
+                .option("txnVersion", batch_id)
                 .partitionBy("ingest_date")
                 .save(settings.QUARANTINE_TABLE_PATH)
             )
@@ -145,7 +169,7 @@ def run_streaming(start_metrics: bool = True) -> None:
         .option("subscribe", settings.TOPIC_VALID)
         .option("startingOffsets", settings.STARTING_OFFSETS)
         .option("includeHeaders", "true")
-        .option("failOnDataLoss", "false")
+        .option("failOnDataLoss", settings.FAIL_ON_DATA_LOSS)
         .load()
     )
 

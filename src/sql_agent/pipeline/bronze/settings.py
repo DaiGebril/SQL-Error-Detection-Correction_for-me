@@ -25,4 +25,9 @@ HISTORICAL_INPUT_PATH = Path(
 
 BRONZE_METRICS_PORT = int(os.getenv("BRONZE_METRICS_PORT", "8002"))
 TRIGGER_INTERVAL = os.getenv("BRONZE_TRIGGER_INTERVAL", "5 seconds")
+# false keeps the stream running when Kafka retention deleted unread messages
+# (fine on a laptop). Set BRONZE_FAIL_ON_DATA_LOSS=true to stop instead, so loss is never silent.
+FAIL_ON_DATA_LOSS = os.getenv("BRONZE_FAIL_ON_DATA_LOSS", "false").lower()
+# Delta idempotent writes: one id per writer, version = micro-batch id.
+BRONZE_TXN_APP_ID = os.getenv("BRONZE_TXN_APP_ID", "bronze-valid-events")
 VACUUM_RETENTION_HOURS = int(os.getenv("BRONZE_VACUUM_RETENTION_HOURS", "168"))

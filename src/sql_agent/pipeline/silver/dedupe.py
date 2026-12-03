@@ -1,7 +1,4 @@
-"""Removes duplicates with MERGE on event_id, so re-running the job changes nothing (idempotent).
+"""Deduplication (deduplicate) is implemented in clean_job.py.
 
-Owner: member 4
-Status: TODO
+Owner: member 4. This file is kept so old imports and links still work.
 """
-
-# TODO: Implement this module (see docs/team/)
