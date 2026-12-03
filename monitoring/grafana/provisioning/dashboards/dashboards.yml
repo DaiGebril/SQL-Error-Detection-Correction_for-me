@@ -1,0 +1,8 @@
+# Loads every JSON file in monitoring/grafana/dashboards. Owner: member 2.
+apiVersion: 1
+providers:
+  - name: default
+    folder: SQL Platform
+    type: file
+    options:
+      path: /var/lib/grafana/dashboards

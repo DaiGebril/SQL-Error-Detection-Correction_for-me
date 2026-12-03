@@ -1,7 +1,65 @@
-"""Airflow DAG for the Bronze jobs (historical load, streaming health check).
+"""Airflow DAG for the Bronze jobs (historical load, streaming health check, Delta maintenance).
 
 Owner: member 3
-Status: TODO
 """
+from __future__ import annotations
 
-# TODO: Implement this module (see docs/team/)
+from datetime import datetime, timedelta
+import urllib.request
+
+from airflow import DAG
+from airflow.operators.python import PythonOperator
+
+
+def _run_historical_load(**_context):
+    from sql_agent.pipeline.bronze.historical_loader import load_historical
+
+    return load_historical()
+
+
+def _check_streaming_health(**_context):
+    from sql_agent.pipeline.bronze import settings
+
+    url = f"http://spark-bronze:{settings.BRONZE_METRICS_PORT}/metrics"
+    with urllib.request.urlopen(url, timeout=5) as resp:
+        if resp.status != 200:
+            raise RuntimeError(f"Bronze metrics endpoint returned HTTP {resp.status}")
+
+
+def _run_maintenance(**_context):
+    from sql_agent.pipeline.bronze.maintenance import run_maintenance
+
+    return run_maintenance()
+
+
+default_args = {
+    "owner": "member-3",
+    "retries": 2,
+    "retry_delay": timedelta(minutes=2),
+}
+
+with DAG(
+    dag_id="bronze_pipeline",
+    default_args=default_args,
+    description="Bronze layer historical ingestion, streaming health check, and Delta maintenance",
+    schedule="@daily",
+    start_date=datetime(2026, 1, 1),
+    catchup=False,
+    tags=["bronze", "delta", "member-3"],
+) as dag:
+    historical_load = PythonOperator(
+        task_id="historical_load",
+        python_callable=_run_historical_load,
+    )
+
+    streaming_health = PythonOperator(
+        task_id="streaming_health_check",
+        python_callable=_check_streaming_health,
+    )
+
+    delta_maintenance = PythonOperator(
+        task_id="delta_maintenance",
+        python_callable=_run_maintenance,
+    )
+
+    historical_load >> streaming_health >> delta_maintenance

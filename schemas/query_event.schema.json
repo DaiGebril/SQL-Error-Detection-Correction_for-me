@@ -2,71 +2,72 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://example.local/schemas/query_event.schema.json",
   "title": "QueryEvent",
-  "description": "One SQL query submitted for analysis. Shared contract between producer, consumers and Spark jobs.",
+  "description": "One SQL query submitted by a user. Shared contract between the simulator (member 1), Kafka (member 2), Bronze (member 3) and Silver (member 4). Field names match the event simulator.",
   "type": "object",
   "required": [
     "event_id",
-    "timestamp",
     "user_id",
-    "query",
-    "sql_dialect"
+    "session_id",
+    "timestamp",
+    "database",
+    "sql_text"
   ],
   "properties": {
     "event_id": {
       "type": "string",
       "minLength": 8,
-      "description": "Unique id, used for idempotent MERGE in Silver"
-    },
-    "timestamp": {
-      "type": "string",
-      "format": "date-time"
+      "description": "Unique id (UUID). Used for idempotent MERGE in Silver."
     },
     "user_id": {
       "type": "string",
       "minLength": 1,
-      "description": "Kafka partition key; hashed in Silver"
+      "description": "Kafka partition key. Hashed in Silver."
     },
     "session_id": {
-      "type": "string"
+      "type": "string",
+      "minLength": 1
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the user ran the query (event time, ISO 8601 with timezone)."
     },
     "database": {
-      "type": "string"
+      "type": "string",
+      "minLength": 1
+    },
+    "sql_text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 10000,
+      "pattern": "\\S"
+    },
+    "event_type": {
+      "type": "string",
+      "enum": ["query_submitted", "query_executed", "feedback"]
+    },
+    "source": {
+      "type": "string",
+      "description": "Where the event came from: simulator, web, api, historical."
     },
     "sql_dialect": {
       "type": "string",
-      "enum": [
-        "postgres",
-        "mysql",
-        "sqlite"
-      ]
+      "enum": ["postgres", "mysql", "sqlite"],
+      "default": "postgres"
     },
     "schema": {
       "type": "string",
-      "description": "DDL or a short description of the tables"
-    },
-    "query": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 20000
+      "description": "Optional DDL or a short description of the tables."
     },
     "error_message": {
-      "type": [
-        "string",
-        "null"
-      ]
+      "type": ["string", "null"]
     },
     "sqlstate": {
-      "type": [
-        "string",
-        "null"
-      ],
+      "type": ["string", "null"],
       "pattern": "^[0-9A-Z]{5}$"
     },
     "execution_time_ms": {
-      "type": [
-        "number",
-        "null"
-      ],
+      "type": ["number", "null"],
       "minimum": 0
     }
   },

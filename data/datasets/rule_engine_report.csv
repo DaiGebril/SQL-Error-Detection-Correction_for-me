@@ -1,0 +1,6 @@
+error_type,support,precision,recall,f1
+invalid_column,18171,1.0,1.0,1.0
+invalid_table,18412,1.0,1.0,1.0
+missing_group_by,1717,1.0,1.0,1.0
+syntax_error,18979,1.0,1.0,1.0
+wrong_join,4874,1.0,1.0,1.0

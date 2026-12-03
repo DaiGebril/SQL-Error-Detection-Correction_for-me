@@ -1,0 +1,6 @@
+error_type,samples,percent,ratio_vs_largest
+syntax_error,18979,30.5,1.0
+invalid_table,18412,29.6,1.0
+invalid_column,18171,29.2,1.0
+wrong_join,4874,7.8,3.9
+missing_group_by,1717,2.8,11.1

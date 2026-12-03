@@ -1,0 +1,8 @@
+validator: test_raw_a50230f3 -> test_valid_a50230f3 | test_dlq_a50230f3
+validator: test_raw_a50230f3 -> test_valid_a50230f3 | test_dlq_a50230f3
+validator stopped, processed=14000
+
+killed validator after ~6000/20000 events reached valid_events
+after restart: received=20000 missing=0 duplicates=0
+.
+1 passed in 24.79s
