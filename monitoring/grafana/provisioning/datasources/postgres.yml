@@ -1,0 +1,15 @@
+# Gold star schema in PostgreSQL, read by the business and my-mistakes dashboards. Owner: member 6.
+apiVersion: 1
+datasources:
+  - name: Gold PostgreSQL
+    uid: gold-postgres
+    type: grafana-postgresql-datasource
+    access: proxy
+    url: postgres:5432
+    user: $POSTGRES_USER
+    jsonData:
+      database: $POSTGRES_DB
+      sslmode: disable
+      postgresVersion: 1600
+    secureJsonData:
+      password: $POSTGRES_PASSWORD

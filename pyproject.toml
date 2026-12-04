@@ -26,11 +26,22 @@ dependencies = [
 dev = [
     "pytest>=8",
     "ruff>=0.6",
+    "httpx>=0.27",
+]
+
+api = [
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.29",
+]
+
+baseline = [
+    "scikit-learn>=1.4",
+    "joblib>=1.3",
 ]
 
 bronze = [
-    "pyspark>=3.5",
-    "delta-spark>=3.2",
+    "pyspark>=3.5,<4",
+    "delta-spark>=3.2,<4",
 ]
 
 ml = [

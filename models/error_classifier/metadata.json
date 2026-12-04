@@ -1,0 +1,42 @@
+{
+  "trained_at": "2026-12-04T00:13:12+00:00",
+  "data": "data/datasets/error_dataset_verified.csv (via sql_agent.ml.features)",
+  "rows": 62153,
+  "train_rows": 49924,
+  "test_rows": 12229,
+  "train_databases": 125,
+  "test_databases": 32,
+  "split": "GroupShuffleSplit by database, test_size=0.2, seed=42",
+  "labels": [
+    "GROUP_BY_ERROR",
+    "INVALID_COLUMN",
+    "INVALID_TABLE",
+    "JOIN_ERROR",
+    "SYNTAX_ERROR"
+  ],
+  "models": {
+    "sql_only": {
+      "accuracy": 0.8072614277537002,
+      "macro_precision": 0.7832247612187855,
+      "macro_recall": 0.7699479646390912,
+      "macro_f1": 0.7580345335764805,
+      "train_seconds": 22.3,
+      "features": [
+        "sql_masked",
+        "keyword_profile"
+      ]
+    },
+    "sql_and_message": {
+      "accuracy": 1.0,
+      "macro_precision": 1.0,
+      "macro_recall": 1.0,
+      "macro_f1": 1.0,
+      "train_seconds": 7.3,
+      "features": [
+        "sql_masked",
+        "keyword_profile",
+        "error_message_masked"
+      ]
+    }
+  }
+}

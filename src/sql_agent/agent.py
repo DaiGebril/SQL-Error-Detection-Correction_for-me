@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from typing import Any, Literal, Optional, TypedDict
 
 from .events.publish import publish as publish_event
-from .rules.rule_engine import detect_error_type
+from .rules.rule_engine import detect_error_type, is_data_type_error
 from pydantic import BaseModel, Field
 import sqlglot
 from sqlglot import exp
@@ -988,37 +988,10 @@ def predict_with_codebert(sql, error_message):
         return None
 
 
-# SQLSTATE codes that mean a value has the wrong type.
-DATA_TYPE_SQLSTATES = {
-    "42804",  # datatype_mismatch
-    "42846",  # cannot_coerce
-    "22P02",  # invalid_text_representation, e.g. integer = 'abc'
-    "22007",  # invalid_datetime_format
-    "22008",  # datetime_field_overflow
-    "22003",  # numeric_value_out_of_range
-}
-TYPED_FUNCTIONS = {
-    "sum", "avg", "min", "max", "count", "round", "abs", "lower", "upper",
-    "length", "substring", "date_part", "extract", "to_char", "coalesce",
-}
-
 # CodeBERT was trained on five classes only, and its test score comes from the
 # error message (see docs/reports/ml_evaluation.md). It is therefore used only when
 # there is no SQLSTATE, and only when it is confident.
 CODEBERT_MIN_CONFIDENCE = float(os.getenv("CODEBERT_MIN_CONFIDENCE", "0.9"))
-
-
-def is_data_type_error(sqlstate, message):
-    code = (sqlstate or "").strip()
-    text_ = (message or "").lower()
-    if code in DATA_TYPE_SQLSTATES:
-        return True
-    if "operator does not exist" in text_ or "invalid input syntax for type" in text_:
-        return True
-    m = re.search(r"function (\w+)\(", text_)
-    return bool(
-        m and "does not exist" in text_ and m.group(1) in TYPED_FUNCTIONS
-    )
 
 
 def classify_postgres_error(sql, message, sqlstate=None):

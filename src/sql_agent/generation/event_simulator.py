@@ -89,9 +89,18 @@ class EventSimulator:
         return str(uuid.UUID(int=self.rng.getrandbits(128), version=4))
 
     def _make_event(self, user, session, row, sql):
-        return {"event_id": self._new_id(), "user_id": user, "session_id": session,
-                "timestamp": "", "database": row["schema"], "sql_text": sql,
-                "event_type": "query_submitted", "source": "simulator"}
+        event = {"event_id": self._new_id(), "user_id": user, "session_id": session,
+                 "timestamp": "", "database": row["schema"], "sql_text": sql,
+                 "event_type": "query_submitted", "source": "simulator"}
+        # The broken query really failed on PostgreSQL: send its error like the platform would,
+        # so the pipeline knows which queries failed (sessions, error-to-fix mining, Gold).
+        if sql == row.get("bad_sql") and row.get("sqlstate"):
+            event["event_type"] = "query_executed"
+            event["sqlstate"] = row["sqlstate"]
+            event["error_message"] = row.get("error_message") or None
+        elif sql == row.get("fixed_sql") and row.get("bad_sql"):
+            event["event_type"] = "query_executed"
+        return event
 
     def _start_scenario(self, pending, index, counter):
         rng = self.rng

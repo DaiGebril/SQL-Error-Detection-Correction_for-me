@@ -1,0 +1,11 @@
+# Image for the FastAPI service. Owner: member 6.
+FROM python:3.11-slim
+WORKDIR /app
+COPY pyproject.toml README.md ./
+COPY src ./src
+COPY schemas ./schemas
+COPY sql ./sql
+RUN pip install --no-cache-dir ".[api]"
+ENV PYTHONUNBUFFERED=1
+EXPOSE 8000
+CMD ["uvicorn", "sql_agent.api.main:app", "--host", "0.0.0.0", "--port", "8000"]

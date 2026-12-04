@@ -4,6 +4,7 @@
 # Ports on your laptop:
 #   9092 Kafka        8081 Kafka UI       8001 validator metrics
 #   5432 PostgreSQL   9000/9001 MinIO     9090 Prometheus   3000 Grafana (admin/admin)
+#   8000 FastAPI (/docs, /metrics)
 #
 # Inside Docker, services talk to Kafka at kafka:29092. From your laptop, use localhost:9092.
 
@@ -123,12 +124,30 @@ services:
     ports: ["3000:3000"]
     environment:
       GF_SECURITY_ADMIN_PASSWORD: admin
+      POSTGRES_USER: ${POSTGRES_USER:-sqlagent}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sqlagent}
+      POSTGRES_DB: ${POSTGRES_DB:-sqlagent}
     volumes:
       - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
-    depends_on: [prometheus]
+    depends_on: [prometheus, postgres]
 
-  # Members 3-6: add Spark, Airflow and the FastAPI service below this line.
+  # Member 6: FastAPI service (the agent over HTTP). Sends events to Kafka.
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    ports: ["8000:8000"]
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      AGENT_PUBLISH_EVENTS: "1"
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      DB_URL: ${DB_URL:-}
+    depends_on:
+      kafka-init: { condition: service_completed_successfully }
+    restart: unless-stopped
+
+  # Members 3-6: add Spark and Airflow below this line.
   # Use kafka:29092 for Kafka and http://minio:9000 for MinIO.
 
   spark-bronze:

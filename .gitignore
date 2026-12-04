@@ -41,3 +41,9 @@ data/datasets/*
 
 # Trained ML model artifacts (stored separately)
 models/error_classifier/codebert/
+
+# Metrics written by local pipeline runs
+src/sql_agent/pipeline/silver/metrics.json
+src/sql_agent/pipeline/mining_metrics.json
+src/sql_agent/pipeline/gold/gold_metrics.json
+data/local_pipeline_metrics.json
