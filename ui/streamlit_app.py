@@ -7,11 +7,19 @@ Run from the project root:
 
 import json
 import os
+import sys
 import uuid
+from pathlib import Path
 
 import streamlit as st
 
-from sql_agent import agent
+# Hosted runs (Streamlit Community Cloud) install requirements.txt but not this
+# package: find it in src/ next to ui/.
+SRC = Path(__file__).resolve().parents[1] / "src"
+if SRC.is_dir() and str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from sql_agent import agent  # noqa: E402
 
 
 # ==========================================================
